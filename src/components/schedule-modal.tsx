@@ -1,17 +1,13 @@
 import { useAuthSession } from '@/store/auth-session';
-import React, { useEffect, useState, useMemo, useCallback } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Modal,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   View,
 } from 'react-native';
-import * as Linking from 'expo-linking';
-import * as WebBrowser from 'expo-web-browser';
 import { io } from 'socket.io-client';
 import { API_URL } from '@/services/api';
 
@@ -27,19 +23,6 @@ export interface ScheduleItem {
   is_active?: boolean;
 }
 
-export interface PdfMetadata {
-  exists: boolean;
-  title?: string;
-  filename?: string;
-  originalName?: string;
-  size?: number;
-  mimeType?: string;
-  uploadedAt?: string;
-  version?: string;
-  uploadedBy?: string;
-  url?: string;
-}
-
 interface ScheduleModalProps {
   visible: boolean;
   onClose: () => void;
@@ -47,9 +30,8 @@ interface ScheduleModalProps {
 
 export function ScheduleModal({ visible, onClose }: ScheduleModalProps) {
   const { session } = useAuthSession();
-  const token=session?.token;
+  const token = session?.token;
   const [schedules, setSchedules] = useState<ScheduleItem[]>([]);
-  const [pdfInfo, setPdfInfo] = useState<PdfMetadata | null>(null);
   const [loading, setLoading] = useState(true);
   const [selectedDirection, setSelectedDirection] = useState<'all' | 'outbound' | 'return'>('all');
   const [selectedRoute, setSelectedRoute] = useState<string>('all');
@@ -60,12 +42,9 @@ export function ScheduleModal({ visible, onClose }: ScheduleModalProps) {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [schedRes, pdfRes] = await Promise.all([
-        fetch(`${api}/schedules`).then((r) => (r.ok ? r.json() : [])).catch(() => []),
-        fetch(`${api}/schedules/pdf/info`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-      ]);
-      setSchedules(schedRes || []);
-      setPdfInfo(pdfRes);
+      const response = await fetch(`${api}/schedules?limit=200`);
+      const items = response.ok ? ((await response.json()) as ScheduleItem[]) : [];
+      setSchedules(Array.isArray(items) ? items : []);
     } catch {
       // Keep existing state if fetch fails
     } finally {
@@ -75,32 +54,27 @@ export function ScheduleModal({ visible, onClose }: ScheduleModalProps) {
 
   useEffect(() => {
     if (!visible) return;
-    const timer = setTimeout(() => { void loadData(); }, 0);
+    const timer = setTimeout(() => {
+      void loadData();
+    }, 0);
     return () => clearTimeout(timer);
   }, [visible, loadData]);
 
-  // Connect to real-time socket to update automatically if admin uploads new PDF or changes schedules
   useEffect(() => {
     if (!visible || !token) return;
 
     const socket = io(`${api}/shuttle-stream`, {
-      auth:{token},
+      auth: { token },
       transports: ['websocket', 'polling'],
       reconnectionAttempts: 5,
     });
 
-    socket.on('schedule:pdfUpdated', (meta: PdfMetadata) => {
-      setPdfInfo(meta);
-      setLiveNotification('Official timetable PDF was just updated by Admin!');
-      setTimeout(() => setLiveNotification(null), 5000);
-    });
-
     socket.on('schedule:updated', () => {
-      fetch(`${api}/schedules`)
+      fetch(`${api}/schedules?limit=200`)
         .then((r) => (r.ok ? r.json() : []))
         .then((items) => {
-          setSchedules(items);
-          setLiveNotification('Departure times refreshed in real-time');
+          setSchedules(Array.isArray(items) ? items : []);
+          setLiveNotification('Departure times refreshed');
           setTimeout(() => setLiveNotification(null), 4000);
         })
         .catch(() => undefined);
@@ -111,28 +85,6 @@ export function ScheduleModal({ visible, onClose }: ScheduleModalProps) {
     };
   }, [api, visible, token]);
 
-  async function handleOpenPdf() {
-    const pdfUrl = `${api}/schedules/pdf`;
-    try {
-      if (Platform.OS === 'web') {
-        if (typeof window !== 'undefined') {
-          window.open(pdfUrl, '_blank');
-        } else {
-          await Linking.openURL(pdfUrl);
-        }
-      } else {
-        await WebBrowser.openBrowserAsync(pdfUrl);
-      }
-    } catch {
-      try {
-        await Linking.openURL(pdfUrl);
-      } catch {
-        Alert.alert('PDF Viewer', 'Unable to open PDF automatically. Link: ' + pdfUrl);
-      }
-    }
-  }
-
-  // Extract unique route names
   const uniqueRoutes = useMemo(() => {
     const map = new Map<string, string>();
     schedules.forEach((s) => {
@@ -143,7 +95,6 @@ export function ScheduleModal({ visible, onClose }: ScheduleModalProps) {
     return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
   }, [schedules]);
 
-  // Filtered schedules
   const filteredSchedules = useMemo(() => {
     return schedules.filter((item) => {
       const matchDir = selectedDirection === 'all' || item.direction === selectedDirection;
@@ -151,25 +102,6 @@ export function ScheduleModal({ visible, onClose }: ScheduleModalProps) {
       return matchDir && matchRoute;
     });
   }, [schedules, selectedDirection, selectedRoute]);
-
-  const formattedUploadTime = useMemo(() => {
-    if (!pdfInfo?.uploadedAt) return 'Official Schedule';
-    try {
-      const date = new Date(pdfInfo.uploadedAt);
-      return date.toLocaleDateString(undefined, {
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-      });
-    } catch {
-      return 'Official Schedule';
-    }
-  }, [pdfInfo]);
-
-  const formattedSize = useMemo(() => {
-    if (!pdfInfo?.size) return null;
-    return `${(pdfInfo.size / 1024).toFixed(1)} KB`;
-  }, [pdfInfo]);
 
   return (
     <Modal
@@ -180,89 +112,45 @@ export function ScheduleModal({ visible, onClose }: ScheduleModalProps) {
     >
       <View style={styles.modalOverlay}>
         <View style={styles.modalContainer}>
-          {/* Header */}
           <View style={styles.header}>
             <View style={styles.headerTitleGroup}>
               <View style={styles.headerBadge}>
-                <ThemedText style={styles.headerBadgeText}>OFFICIAL TIMETABLE</ThemedText>
+                <ThemedText style={styles.headerBadgeText}>SHUTTLE TIMETABLE</ThemedText>
               </View>
               <ThemedText style={styles.title}>Time Schedule</ThemedText>
-              <ThemedText style={styles.subtitle}>UIU Shuttle Bus Services</ThemedText>
+              <ThemedText style={styles.subtitle}>Live departures configured by admin</ThemedText>
             </View>
 
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Close schedule modal"
-              onPress={onClose}
-              style={({ pressed }) => [styles.closeButton, pressed && styles.pressed]}
-            >
-              <ThemedText style={styles.closeButtonText}>✕</ThemedText>
-            </Pressable>
+            <View style={styles.headerActions}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Refresh schedules"
+                onPress={loadData}
+                style={({ pressed }) => [styles.refreshButton, pressed && styles.pressed]}
+              >
+                <ThemedText style={styles.refreshButtonText}>⟳</ThemedText>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Close schedule modal"
+                onPress={onClose}
+                style={({ pressed }) => [styles.closeButton, pressed && styles.pressed]}
+              >
+                <ThemedText style={styles.closeButtonText}>✕</ThemedText>
+              </Pressable>
+            </View>
           </View>
 
-          {/* Live Notification Banner */}
-          {liveNotification && (
+          {liveNotification ? (
             <View style={styles.notificationBanner}>
               <ThemedText style={styles.notificationDot}>●</ThemedText>
               <ThemedText style={styles.notificationText}>{liveNotification}</ThemedText>
             </View>
-          )}
+          ) : null}
 
           <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
-            {/* PDF Download Card */}
-            <View style={styles.pdfCard}>
-              <View style={styles.pdfCardGlow} />
-              <View style={styles.pdfHeader}>
-                <View style={styles.pdfIconBadge}>
-                  <ThemedText style={styles.pdfIconText}>PDF</ThemedText>
-                </View>
-                <View style={styles.pdfInfo}>
-                  <ThemedText style={styles.pdfTitle}>
-                    {pdfInfo?.title || 'Time Schedule of Shuttle Services'}
-                  </ThemedText>
-                  <View style={styles.pdfMetaRow}>
-                    <ThemedText style={styles.pdfMetaBadge}>
-                      {pdfInfo?.exists ? 'Verified Active' : 'Default Circular'}
-                    </ThemedText>
-                    {formattedSize && (
-                      <ThemedText style={styles.pdfMetaDot}>•</ThemedText>
-                    )}
-                    {formattedSize && (
-                      <ThemedText style={styles.pdfMetaText}>{formattedSize}</ThemedText>
-                    )}
-                    <ThemedText style={styles.pdfMetaDot}>•</ThemedText>
-                    <ThemedText style={styles.pdfMetaText}>{formattedUploadTime}</ThemedText>
-                  </View>
-                </View>
-              </View>
-
-              <View style={styles.pdfActions}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Open and download official schedule PDF"
-                  onPress={handleOpenPdf}
-                  style={({ pressed }) => [styles.downloadButton, pressed && styles.pressed]}
-                >
-                  <ThemedText style={styles.downloadButtonIcon}>📥</ThemedText>
-                  <ThemedText style={styles.downloadButtonText}>
-                    Open / Download PDF Timetable
-                  </ThemedText>
-                </Pressable>
-
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Refresh schedules"
-                  onPress={loadData}
-                  style={({ pressed }) => [styles.refreshButton, pressed && styles.pressed]}
-                >
-                  <ThemedText style={styles.refreshButtonText}>⟳ Refresh</ThemedText>
-                </Pressable>
-              </View>
-            </View>
-
-            {/* Filter Direction Segment */}
             <View style={styles.filterSection}>
-              <ThemedText style={styles.sectionLabel}>DIRECTION FILTER</ThemedText>
+              <ThemedText style={styles.sectionLabel}>DIRECTION</ThemedText>
               <View style={styles.segmentContainer}>
                 {(['all', 'outbound', 'return'] as const).map((dir) => {
                   const isActive = selectedDirection === dir;
@@ -270,8 +158,8 @@ export function ScheduleModal({ visible, onClose }: ScheduleModalProps) {
                     dir === 'all'
                       ? 'All Trips'
                       : dir === 'outbound'
-                      ? 'To UIU (Morning)'
-                      : 'From UIU (Return)';
+                        ? 'To UIU'
+                        : 'Return';
                   return (
                     <Pressable
                       key={dir}
@@ -293,8 +181,7 @@ export function ScheduleModal({ visible, onClose }: ScheduleModalProps) {
               </View>
             </View>
 
-            {/* Route Filter Scroll */}
-            {uniqueRoutes.length > 0 && (
+            {uniqueRoutes.length > 0 ? (
               <View style={styles.routeFilterSection}>
                 <ThemedText style={styles.sectionLabel}>ROUTES</ThemedText>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.routeScroll}>
@@ -335,9 +222,8 @@ export function ScheduleModal({ visible, onClose }: ScheduleModalProps) {
                   ))}
                 </ScrollView>
               </View>
-            )}
+            ) : null}
 
-            {/* Departures List */}
             <View style={styles.departuresSection}>
               <View style={styles.departuresHeaderRow}>
                 <ThemedText style={styles.sectionLabel}>SCHEDULED DEPARTURES</ThemedText>
@@ -349,27 +235,30 @@ export function ScheduleModal({ visible, onClose }: ScheduleModalProps) {
               {loading ? (
                 <View style={styles.loadingContainer}>
                   <ActivityIndicator size="small" color="#FF6500" />
-                  <ThemedText style={styles.loadingText}>Loading latest timetable...</ThemedText>
+                  <ThemedText style={styles.loadingText}>Loading timetable...</ThemedText>
                 </View>
               ) : filteredSchedules.length === 0 ? (
                 <View style={styles.emptyContainer}>
                   <ThemedText style={styles.emptyIcon}>🕒</ThemedText>
-                  <ThemedText style={styles.emptyTitle}>No scheduled departures found</ThemedText>
+                  <ThemedText style={styles.emptyTitle}>No scheduled departures yet</ThemedText>
                   <ThemedText style={styles.emptySubtitle}>
-                    Download the official PDF above to see full circular guidelines.
+                    Departures published by transport administration will appear here.
                   </ThemedText>
                 </View>
               ) : (
                 filteredSchedules.map((item) => {
                   const isOutbound = item.direction === 'outbound';
+                  const hour = Number(item.departure_time.substring(0, 2));
+                  const min = item.departure_time.substring(3, 5);
+                  const displayHour = hour % 12 === 0 ? 12 : hour % 12;
                   return (
                     <View key={item.id} style={styles.departureCard}>
                       <View style={styles.timeBadge}>
                         <ThemedText style={styles.timeBadgeText}>
-                          {item.departure_time.substring(0, 5)}
+                          {String(displayHour).padStart(2, '0')}:{min}
                         </ThemedText>
                         <ThemedText style={styles.timeBadgePeriod}>
-                          {Number(item.departure_time.substring(0, 2)) >= 12 ? 'PM' : 'AM'}
+                          {hour >= 12 ? 'PM' : 'AM'}
                         </ThemedText>
                       </View>
 
@@ -390,26 +279,15 @@ export function ScheduleModal({ visible, onClose }: ScheduleModalProps) {
                                 isOutbound ? styles.outboundText : styles.returnText,
                               ]}
                             >
-                              {isOutbound ? '↗ To UIU Campus' : '↙ Return City'}
+                              {isOutbound ? '↗ To UIU Campus' : '↙ Return'}
                             </ThemedText>
                           </View>
-                          <ThemedText style={styles.scheduleDaysText}>
-                            Sun – Thu • Regular
-                          </ThemedText>
                         </View>
                       </View>
                     </View>
                   );
                 })
               )}
-            </View>
-
-            {/* Information Card */}
-            <View style={styles.noticeCard}>
-              <ThemedText style={styles.noticeTitle}>ℹ️ Transport Advisory</ThemedText>
-              <ThemedText style={styles.noticeText}>
-                Shuttle buses depart strictly on schedule. Please arrive at the designated pickup points at least 5 minutes before departure. During exam weeks, additional special trips are announced via circular.
-              </ThemedText>
             </View>
           </ScrollView>
         </View>
@@ -425,7 +303,7 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   modalContainer: {
-    maxHeight: '92%',
+    maxHeight: '90%',
     backgroundColor: '#0F131D',
     borderTopLeftRadius: 28,
     borderTopRightRadius: 28,
@@ -445,6 +323,11 @@ const styles = StyleSheet.create({
   },
   headerTitleGroup: {
     flex: 1,
+  },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   headerBadge: {
     alignSelf: 'flex-start',
@@ -470,6 +353,19 @@ const styles = StyleSheet.create({
     fontSize: 13,
     marginTop: 2,
   },
+  refreshButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  refreshButtonText: {
+    color: '#D1D5DB',
+    fontSize: 16,
+    fontWeight: '700',
+  },
   closeButton: {
     width: 36,
     height: 36,
@@ -477,7 +373,6 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255, 255, 255, 0.08)',
     alignItems: 'center',
     justifyContent: 'center',
-    marginLeft: Spacing.two,
   },
   closeButtonText: {
     color: '#D1D5DB',
@@ -506,119 +401,6 @@ const styles = StyleSheet.create({
   scrollContent: {
     padding: Spacing.four,
     paddingBottom: Spacing.six,
-  },
-  pdfCard: {
-    borderRadius: 20,
-    backgroundColor: 'rgba(25, 30, 44, 0.85)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 101, 0, 0.4)',
-    padding: Spacing.three,
-    marginBottom: Spacing.four,
-    shadowColor: '#FF6500',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.15,
-    shadowRadius: 12,
-    elevation: 4,
-  },
-  pdfCardGlow: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    height: 3,
-    backgroundColor: '#FF6500',
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-  },
-  pdfHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  pdfIconBadge: {
-    width: 48,
-    height: 48,
-    borderRadius: 14,
-    backgroundColor: '#DC2626',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  pdfIconText: {
-    color: '#FFFFFF',
-    fontWeight: '900',
-    fontSize: 13,
-    letterSpacing: 0.5,
-  },
-  pdfInfo: {
-    flex: 1,
-  },
-  pdfTitle: {
-    color: '#FFFFFF',
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  pdfMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    marginTop: 4,
-    gap: 6,
-  },
-  pdfMetaBadge: {
-    color: '#34D399',
-    fontSize: 11,
-    fontWeight: '600',
-    backgroundColor: 'rgba(52, 211, 153, 0.12)',
-    paddingHorizontal: 6,
-    paddingVertical: 1,
-    borderRadius: 4,
-  },
-  pdfMetaDot: {
-    color: '#6B7280',
-    fontSize: 10,
-  },
-  pdfMetaText: {
-    color: '#9CA3AF',
-    fontSize: 11,
-  },
-  pdfActions: {
-    flexDirection: 'row',
-    gap: 8,
-    marginTop: Spacing.three,
-  },
-  downloadButton: {
-    flex: 1,
-    minHeight: 46,
-    borderRadius: 14,
-    backgroundColor: '#FF6500',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    paddingHorizontal: Spacing.two,
-  },
-  downloadButtonIcon: {
-    fontSize: 16,
-  },
-  downloadButtonText: {
-    color: '#FFFFFF',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  refreshButton: {
-    minHeight: 46,
-    paddingHorizontal: 14,
-    borderRadius: 14,
-    backgroundColor: 'rgba(255, 255, 255, 0.08)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.12)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  refreshButtonText: {
-    color: '#D1D5DB',
-    fontSize: 12,
-    fontWeight: '600',
   },
   filterSection: {
     marginBottom: Spacing.three,
@@ -686,7 +468,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   departuresSection: {
-    marginBottom: Spacing.four,
+    marginBottom: Spacing.three,
   },
   departuresHeaderRow: {
     flexDirection: 'row',
@@ -797,31 +579,8 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '700',
   },
-  scheduleDaysText: {
-    color: '#9CA3AF',
-    fontSize: 11,
-  },
   directionBadgeText: {},
-  noticeCard: {
-    backgroundColor: 'rgba(30, 41, 59, 0.6)',
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
-    padding: Spacing.three,
-  },
-  noticeTitle: {
-    color: '#E2E8F0',
-    fontSize: 13,
-    fontWeight: '700',
-    marginBottom: 4,
-  },
-  noticeText: {
-    color: '#94A3B8',
-    fontSize: 11,
-    lineHeight: 17,
-  },
   pressed: {
     opacity: 0.75,
   },
 });
-

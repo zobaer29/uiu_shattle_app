@@ -96,10 +96,10 @@ export default function StudentDashboard() {
             </View>
           </View>
 
-          {/* Official Schedule PDF Banner */}
+          {/* Shuttle Timetable Banner */}
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Open Time Schedule of Shuttle Services PDF and departures"
+            accessibilityLabel="Open Time Schedule of Shuttle Services"
             onPress={() => setScheduleModalVisible(true)}
             style={({ pressed }) => [
               styles.scheduleBanner,
@@ -107,18 +107,18 @@ export default function StudentDashboard() {
             ]}
           >
             <View style={styles.scheduleBannerIcon}>
-              <ThemedText style={styles.scheduleBannerIconText}>📄</ThemedText>
+              <ThemedText style={styles.scheduleBannerIconText}>🕒</ThemedText>
             </View>
             <View style={styles.scheduleBannerCopy}>
               <View style={styles.scheduleBannerBadgeRow}>
-                <ThemedText style={styles.scheduleBannerBadge}>OFFICIAL TIMETABLE</ThemedText>
-                <ThemedText style={styles.scheduleBannerLiveBadge}>View timetable</ThemedText>
+                <ThemedText style={styles.scheduleBannerBadge}>TIMETABLE</ThemedText>
+                <ThemedText style={styles.scheduleBannerLiveBadge}>View schedule</ThemedText>
               </View>
               <ThemedText style={styles.scheduleBannerTitle}>
                 Time Schedule of Shuttle Services
               </ThemedText>
               <ThemedText style={styles.scheduleBannerSub}>
-                View departures or download the official admin circular PDF
+                View live departure times across all routes
               </ThemedText>
             </View>
             <ThemedText style={styles.scheduleBannerArrow}>→</ThemedText>
