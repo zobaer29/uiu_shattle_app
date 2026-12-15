@@ -38,13 +38,7 @@ export default function HomeScreen() {
             />
 
             <View style={styles.copy}>
-              <View style={styles.status}>
-                <View style={styles.onlineDot} />
-                <ThemedText style={styles.statusText}>
-                  Shuttle network online
-                </ThemedText>
-                <ThemedText style={styles.statusArrow}>-&gt;</ThemedText>
-              </View>
+            
               <ThemedText type="title" style={styles.title}>
                 UIU Shuttle{"\n"}
                 <ThemedText style={styles.titleAccent}>
@@ -80,7 +74,7 @@ export default function HomeScreen() {
                   pressed && styles.pressed,
                 ]}
               >
-                <ThemedText style={styles.manualIcon}>📄</ThemedText>
+                <ThemedText style={styles.manualIcon}>🕒</ThemedText>
                 <ThemedText style={styles.secondaryButtonText}>
                   Time Schedule of Shuttle Services
                 </ThemedText>
