@@ -3,8 +3,9 @@ import { useSharedLocation } from '@/services/location';
 import { recoverTrip } from '@/services/operations';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useDispatch } from 'react-redux';
-import { AppState, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { AppState, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { LiveShuttleMap } from '@/components/live-shuttle-map';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { clearTrip, setTrip } from '@/store/trip-session';
@@ -23,11 +24,9 @@ type Assignment = {
 type Trip = {
   id: string;
   driver_id: string;
+  route_id: string;
   route_name: string;
   direction: string;
-  capacity: number;
-  passenger_count: number | null;
-  occupancy_version: number;
 };
 
 export default function DriverDashboard() {
@@ -54,7 +53,6 @@ export default function DriverDashboard() {
 
   const [verifiedToken, setVerifiedToken] = useState<string | undefined>();
   const authorized = verified && verifiedToken === token;
-  const [count, setCount] = useState('');
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
 
   const sync = useCallback(
@@ -90,13 +88,11 @@ export default function DriverDashboard() {
         setVerified(true);
         if (value) {
           dispatch(setTrip(value.id));
-          setCount((prev) => (prev === '' ? String(value.passenger_count ?? 0) : prev));
           setMessage((prev) =>
             prev === 'GPS update delivered' ? prev : 'Trip active. GPS tracking is running.',
           );
         } else {
           dispatch(clearTrip());
-          setCount('');
           setMessage(
             items.length > 0
               ? 'Ready. Select an assignment below to start your trip.'
@@ -215,15 +211,8 @@ export default function DriverDashboard() {
     }
   }
 
-  function adjustCount(delta: number) {
-    if (!trip) return;
-    const base = /^\d+$/.test(count) ? Number(count) : (trip.passenger_count ?? 0);
-    const next = Math.max(0, Math.min(trip.capacity, base + delta));
-    setCount(String(next));
-  }
-
   const assignment = assignments.find((item) => item.id === selected);
-  const countValid = trip ? /^\d+$/.test(count) && Number(count) <= trip.capacity : false;
+  const mapRouteId = trip?.route_id ?? assignment?.route_id ?? '';
 
   return (
     <ThemedView style={styles.container}>
@@ -372,61 +361,7 @@ export default function DriverDashboard() {
             </View>
           </View>
 
-          {trip ? (
-            <View style={styles.card}>
-              <ThemedText style={styles.label}>PASSENGER COUNT</ThemedText>
-              <ThemedText style={styles.occupancy}>
-                {trip.passenger_count ?? '0'} / {trip.capacity}
-              </ThemedText>
-              <View style={styles.stepperRow}>
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={submitting}
-                  onPress={() => adjustCount(-1)}
-                  style={({ pressed }) => [styles.stepperBtn, pressed && styles.pressed]}
-                >
-                  <ThemedText style={styles.stepperText}>−</ThemedText>
-                </Pressable>
-                <TextInput
-                  accessibilityLabel="Actual passenger count"
-                  keyboardType="number-pad"
-                  value={count}
-                  onChangeText={setCount}
-                  placeholder="0"
-                  placeholderTextColor="#6B7280"
-                  style={styles.countInput}
-                />
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={submitting}
-                  onPress={() => adjustCount(1)}
-                  style={({ pressed }) => [styles.stepperBtn, pressed && styles.pressed]}
-                >
-                  <ThemedText style={styles.stepperText}>+</ThemedText>
-                </Pressable>
-              </View>
-              <Pressable
-                accessibilityRole="button"
-                disabled={submitting || !countValid}
-                onPress={() =>
-                  void action(`/trips/${trip.id}/occupancy`, 'POST', {
-                    passengerCount: Number(count),
-                    expectedVersion: trip.occupancy_version,
-                  })
-                }
-                style={({ pressed }) => [
-                  styles.button,
-                  (submitting || !countValid) && styles.disabledButton,
-                  pressed && styles.pressed,
-                ]}
-              >
-                <ThemedText style={styles.buttonText}>Save actual count</ThemedText>
-              </Pressable>
-              <ThemedText style={styles.muted}>
-                Absolute count entered by driver; tap Refresh if another update happened concurrently.
-              </ThemedText>
-            </View>
-          ) : null}
+          <LiveShuttleMap routeId={mapRouteId} isDriver />
         </SafeAreaView>
       </ScrollView>
     </ThemedView>
@@ -511,35 +446,6 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255, 101, 0, 0.25)',
   },
   emptyTitle: { color: '#FFB380', fontSize: 14, fontWeight: '700' },
-  occupancy: { color: '#FFFFFF', fontSize: 36, fontWeight: '700', marginTop: 8 },
-  stepperRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    marginTop: 14,
-  },
-  stepperBtn: {
-    width: 48,
-    height: 48,
-    borderRadius: 12,
-    backgroundColor: 'rgba(255, 255, 255, 0.09)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  stepperText: { color: '#FFFFFF', fontSize: 22, fontWeight: '700' },
-  countInput: {
-    flex: 1,
-    height: 48,
-    color: '#FFFFFF',
-    fontSize: 18,
-    fontWeight: '700',
-    textAlign: 'center',
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.2)',
-    backgroundColor: 'rgba(0, 0, 0, 0.25)',
-    paddingHorizontal: 12,
-  },
   button: {
     marginTop: 16,
     padding: 14,

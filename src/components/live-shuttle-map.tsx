@@ -14,22 +14,28 @@ const uiuLocation = { latitude: 23.7979, longitude: 90.4497 };
 
 const NativeWebView = WebView as unknown as React.ComponentType<any>;
 
-export function LiveShuttleMap({ routeId }: { routeId: string }) {
+export function LiveShuttleMap({ routeId, isDriver = false }: { routeId: string; isDriver?: boolean }) {
   const { session } = useAuthSession();
   const token=session?.token;
   const webViewRef = useRef<any>(null);
   const [loading, setLoading] = useState(true);
+  const hasCentered = useRef(false);
 
-
-  const {position,error:locationError,retry:retryGps}=useSharedLocation(token?session?.user.id:undefined);
-  const {trips,connected,error,now}=useLiveTrips(routeId);
+  const {position,error:locationError,retry:retryGps}=useSharedLocation(token?session?.user.id:undefined, isDriver);
+  const {trips,connected,error,now}=useLiveTrips(isDriver ? '' : routeId);
   const userCoords=position?.coords;
   const visible=useMemo(()=>trips.filter(trip=>gpsState(trip,true,now)==='live'),[trips,now]);
-  const status=!connected?'Disconnected':error?'Snapshot unavailable':visible.length?'Live':trips.length?'GPS stale or unavailable':'No active GPS';
+  const status=isDriver
+    ? (userCoords ? 'GPS Live' : locationError ? 'GPS Issue' : 'Locating')
+    : (!connected?'Disconnected':error?'Snapshot unavailable':visible.length?'Live':trips.length?'GPS stale or unavailable':'No active GPS');
   useEffect(()=>{
     if(!position)return;
     injectUserLocation(position.coords.latitude,position.coords.longitude);
-  },[position]);
+    if(isDriver&&!hasCentered.current&&!loading){
+      hasCentered.current=true;
+      webViewRef.current?.injectJavaScript('window.focusUser?.();true;');
+    }
+  },[position,isDriver,loading]);
   useEffect(()=>{
     webViewRef.current?.injectJavaScript(`window.applyTrips?.(${JSON.stringify(visible).replace(/</g,'\\u003c')});true;`);
   },[visible,loading]);
@@ -151,7 +157,7 @@ export function LiveShuttleMap({ routeId }: { routeId: string }) {
     const userIcon = L.divIcon({
       className: 'user-marker',
       html: '<div style="position:relative;display:flex;flex-direction:column;align-items:center;">' +
-            '<div style="background:#FF6500;color:#FFFFFF;font-weight:800;font-size:10px;padding:2px 7px;border-radius:10px;box-shadow:0 2px 6px rgba(0,0,0,0.5);white-space:nowrap;margin-bottom:4px;border:1.5px solid #FFFFFF;">📍 You (Live)</div>' +
+            '<div style="background:#FF6500;color:#FFFFFF;font-weight:800;font-size:10px;padding:2px 7px;border-radius:10px;box-shadow:0 2px 6px rgba(0,0,0,0.5);white-space:nowrap;margin-bottom:4px;border:1.5px solid #FFFFFF;">📍 ${isDriver ? 'You (Driver)' : 'You (Live)'}</div>' +
             '<div style="position:relative;width:22px;height:22px;display:flex;align-items:center;justify-content:center;">' +
             '<div class="pulse-ring-orange"></div>' +
             '<div style="width:16px;height:16px;border-radius:50%;background:#FF6500;border:3px solid #FFFFFF;box-shadow:0 0 10px rgba(255,101,0,0.8);z-index:10;"></div>' +
@@ -249,7 +255,7 @@ export function LiveShuttleMap({ routeId }: { routeId: string }) {
 </body>
 </html>
 `,
-    [routeId],
+    [routeId, isDriver],
   );
 
   return (
@@ -257,8 +263,10 @@ export function LiveShuttleMap({ routeId }: { routeId: string }) {
       {/* Header */}
       <View style={styles.mapHeader}>
         <View>
-          <ThemedText style={styles.title}>Live shuttle location</ThemedText>
-          <ThemedText style={styles.description}>{locationError??error??'Positions older than 30 seconds are hidden.'}</ThemedText>
+          <ThemedText style={styles.title}>{isDriver ? 'Your live location' : 'Live shuttle location'}</ThemedText>
+          <ThemedText style={styles.description}>
+            {locationError ?? (isDriver ? (userCoords ? 'Your GPS signal is visible on the map.' : 'Waiting for device GPS signal...') : (error ?? 'Positions older than 30 seconds are hidden.'))}
+          </ThemedText>
         </View>
         <View style={styles.liveBadge}>
           <View style={styles.liveDot} />
@@ -275,10 +283,13 @@ export function LiveShuttleMap({ routeId }: { routeId: string }) {
           style={styles.webView}
           onMessage={(event: {nativeEvent:{data:string}})=>{/* Snapshot synchronization is owned by useLiveTrips. */}}
           onLoadEnd={() => {
-
             setLoading(false);
             if (userCoords) {
               injectUserLocation(userCoords.latitude, userCoords.longitude);
+              if (isDriver && !hasCentered.current) {
+                hasCentered.current = true;
+                webViewRef.current?.injectJavaScript('window.focusUser?.();true;');
+              }
             }
           }}
           javaScriptEnabled={true}
