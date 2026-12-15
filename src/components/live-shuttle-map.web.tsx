@@ -1,13 +1,16 @@
+import { useAuthSession } from '@/store/auth-session';
 import 'leaflet/dist/leaflet.css';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
-import { io } from 'socket.io-client';
+import { useLiveTrips } from '@/services/live-trips';
+import {gpsState} from '@/services/operations';
+import {useSharedLocation} from '@/services/location';
 
 import { ThemedText } from '@/components/themed-text';
 
 const uiuLocation: [number, number] = [23.7979, 90.4497];
-const api = process.env.EXPO_PUBLIC_BACKEND_URL ?? 'http://localhost:3001';
+
 
 type LeafletModule = typeof import('leaflet');
 type ReactLeafletModule = typeof import('react-leaflet');
@@ -51,7 +54,7 @@ export function LiveShuttleMap({ routeId }: { routeId: string }) {
         </View>
         <View style={styles.liveBadge}>
           <View style={styles.liveDot} />
-          <ThemedText style={styles.liveText}>LIVE</ThemedText>
+          <ThemedText style={styles.liveText}>GPS STATUS BELOW</ThemedText>
         </View>
       </View>
       <View style={styles.map}>{mapContent}</View>
@@ -101,73 +104,7 @@ function ActiveShuttles({
   routeId: string;
 }) {
   const { Marker, Popup } = reactLeaflet;
-  const [trips, setTrips] = useState<Array<{
-    id: string;
-    route_id: string;
-    route_name: string;
-    latitude: string | null;
-    longitude: string | null;
-    recorded_at: string | null;
-  }>>([]);
-
-  useEffect(() => {
-    let active = true;
-
-    const load = () =>
-      fetch(`${api}/trips/active`)
-        .then((response) => response.json())
-        .then((nextTrips) => {
-          if (active && Array.isArray(nextTrips)) setTrips(nextTrips);
-        })
-        .catch(() => undefined);
-
-    load();
-
-    const socket = io(`${api}/shuttle-stream`, {
-      transports: ['websocket', 'polling'],
-    });
-
-    socket.on('connect', () => {
-      if (routeId) {
-        socket.emit('joinRoute', routeId);
-      }
-    });
-
-    socket.on('shuttle:locationUpdate', (update: {
-      tripId: string;
-      routeId?: string;
-      latitude: number;
-      longitude: number;
-      recordedAt: string;
-    }) => {
-      if (!active) return;
-      setTrips((prev) =>
-        prev.map((trip) =>
-          trip.id === update.tripId
-            ? {
-                ...trip,
-                latitude: String(update.latitude),
-                longitude: String(update.longitude),
-                recorded_at: update.recordedAt,
-              }
-            : trip,
-        ),
-      );
-    });
-
-    socket.on('shuttle:statusUpdate', () => {
-      if (active) load();
-    });
-
-    return () => {
-      active = false;
-      if (routeId) {
-        socket.emit('leaveRoute', routeId);
-      }
-      socket.disconnect();
-    };
-  }, [routeId]);
-
+  const {trips,connected,error,now}=useLiveTrips(routeId);
   const driverIcon = leaflet.divIcon({
     className: 'uiu-driver-marker',
     html: '<span style="display:block;width:16px;height:16px;border:3px solid #FFFFFF;border-radius:50%;background:#20C978;box-shadow:0 0 0 5px rgba(32,201,120,0.3),0 2px 8px rgba(0,0,0,0.45);"></span>',
@@ -177,9 +114,10 @@ function ActiveShuttles({
 
   return (
     <>
-      {trips.filter((trip) => trip.route_id === routeId && trip.latitude && trip.longitude).map((trip) => (
+      <View style={styles.locationControl}><ThemedText>{!connected?'Disconnected':error??(trips.length?trips.map(trip=>gpsState(trip,connected,now)).join(', '):'GPS unavailable')}</ThemedText></View>
+      {trips.filter((trip) => trip.route_id === routeId && gpsState(trip,true,now)==='live').map((trip) => (
         <Marker key={trip.id} position={[Number(trip.latitude), Number(trip.longitude)]} icon={driverIcon}>
-          <Popup>Driver live location · {trip.route_name}</Popup>
+          <Popup>{gpsState(trip,connected,now)} · Shuttle · {trip.route_name} · {trip.direction==='return'?'Inbound / return':trip.direction??'Direction pending'}</Popup>
         </Marker>
       ))}
     </>
@@ -195,46 +133,11 @@ function LocationLayer({
 }) {
   const { Marker, Popup, useMap } = reactLeaflet;
   const map = useMap();
-  const [tracking, setTracking] = useState(false);
-  const [position, setPosition] = useState<[number, number] | null>(null);
-  const [message, setMessage] = useState('Share your location to follow your position live.');
-  const [hasCentered, setHasCentered] = useState(false);
-
-  useEffect(() => {
-    if (!tracking) {
-      return;
-    }
-
-    if (!navigator.geolocation) {
-      setMessage('Location is not supported by this browser.');
-      setTracking(false);
-      return;
-    }
-
-    const watchId = navigator.geolocation.watchPosition(
-      ({ coords }) => {
-        const nextPosition: [number, number] = [coords.latitude, coords.longitude];
-        setPosition(nextPosition);
-        setMessage('Your location is updating live.');
-        if (!hasCentered) {
-          map.setView(nextPosition, 16);
-          setHasCentered(true);
-        }
-      },
-      (error) => {
-        setMessage(
-          error.code === error.PERMISSION_DENIED
-            ? 'Location permission was denied. Allow it in your browser settings.'
-            : 'Unable to get your current location.',
-        );
-        setTracking(false);
-      },
-      { enableHighAccuracy: true, maximumAge: 5_000, timeout: 15_000 },
-    );
-
-    return () => navigator.geolocation.clearWatch(watchId);
-  }, [hasCentered, map, tracking]);
-
+  const {session}=useAuthSession();
+  const {position:fix,error,retry:retryGps}=useSharedLocation(session?.user.id);
+  const hasCentered=useRef(false);
+  const position:[number,number]|null=fix?[fix.coords.latitude,fix.coords.longitude]:null;
+  const message=error??(fix?'Your location is updating':'Waiting for GPS');
   const userIcon = leaflet.divIcon({
     className: 'uiu-user-marker',
     html: '<span style="display:block;width:18px;height:18px;border:4px solid #FFFFFF;border-radius:50%;background:#FF6500;box-shadow:0 0 0 4px rgba(255,101,0,0.35),0 2px 8px rgba(0,0,0,0.45);"></span>',
@@ -248,14 +151,10 @@ function LocationLayer({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Show my live location"
-          onPress={() => {
-            setHasCentered(false);
-            setTracking(true);
-            setMessage('Requesting your location permission...');
-          }}
+          onPress={() => {if(position){map.setView(position,16);hasCentered.current=true;}else retryGps();}}
           style={({ pressed }) => [styles.locationButton, pressed && styles.pressed]}>
           <ThemedText style={styles.locationButtonText}>
-            {tracking ? 'Location live' : 'My location'}
+            My location
           </ThemedText>
         </Pressable>
         <ThemedText style={styles.locationMessage}>{message}</ThemedText>

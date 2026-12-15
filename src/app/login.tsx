@@ -1,6 +1,6 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { dashboardFor, useAuthSession } from '@/store/auth-session';
 import { Image } from 'expo-image';
-import { Href, router, useCanGoBack } from 'expo-router';
+import { Redirect, router, useCanGoBack } from 'expo-router';
 import React from 'react';
 import { Pressable, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -9,8 +9,10 @@ import { Navbar } from '@/components/navbar';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
+import { API_URL } from '@/services/api';
 
 export default function LoginScreen() {
+  const { session, signIn: saveSession } = useAuthSession();
   const canGoBack = useCanGoBack();
   const [username, setUsername] = React.useState('');
   const [password, setPassword] = React.useState('');
@@ -22,7 +24,7 @@ export default function LoginScreen() {
     setError('');
     try {
       const response = await fetch(
-        `${process.env.EXPO_PUBLIC_BACKEND_URL ?? 'http://localhost:3001'}/auth/login`,
+        `${API_URL}/auth/login`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -35,19 +37,15 @@ export default function LoginScreen() {
       }
       if (!result.user || !result.access_token) throw new Error('Invalid login response');
 
-      await AsyncStorage.setItem('uiu_shuttle_token', result.access_token);
-      await AsyncStorage.setItem('uiu_shuttle_user', JSON.stringify(result.user));
-
-      const destination: Href = result.user.role === 'driver'
-        ? ({ pathname: '/driver/dashboard', params: { driverId: result.user.id } } as unknown as Href)
-        : ({ pathname: '/student/dashboard', params: { studentId: result.user.id } } as unknown as Href);
-      router.replace(destination);
+      await saveSession(result.access_token, result.user);
     } catch (loginError) {
       setError(loginError instanceof Error ? loginError.message : 'Unable to sign in');
     } finally {
       setLoading(false);
     }
   }
+
+  if (session) return <Redirect href={dashboardFor(session)} />;
 
   return (
     <ThemedView style={styles.container}>
@@ -92,6 +90,7 @@ export default function LoginScreen() {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Continue to student dashboard"
+                disabled={loading}
                 onPress={signIn}
                 style={({ pressed }) => [
                   styles.submitButton,

@@ -1,4 +1,5 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import { useAuthSession } from '@/store/auth-session';
+import React, { useEffect, useState, useMemo, useCallback } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -12,6 +13,7 @@ import {
 import * as Linking from 'expo-linking';
 import * as WebBrowser from 'expo-web-browser';
 import { io } from 'socket.io-client';
+import { API_URL } from '@/services/api';
 
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
@@ -44,6 +46,8 @@ interface ScheduleModalProps {
 }
 
 export function ScheduleModal({ visible, onClose }: ScheduleModalProps) {
+  const { session } = useAuthSession();
+  const token=session?.token;
   const [schedules, setSchedules] = useState<ScheduleItem[]>([]);
   const [pdfInfo, setPdfInfo] = useState<PdfMetadata | null>(null);
   const [loading, setLoading] = useState(true);
@@ -51,9 +55,9 @@ export function ScheduleModal({ visible, onClose }: ScheduleModalProps) {
   const [selectedRoute, setSelectedRoute] = useState<string>('all');
   const [liveNotification, setLiveNotification] = useState<string | null>(null);
 
-  const api = process.env.EXPO_PUBLIC_BACKEND_URL ?? 'http://localhost:3001';
+  const api = API_URL;
 
-  async function loadData() {
+  const loadData = useCallback(async () => {
     setLoading(true);
     try {
       const [schedRes, pdfRes] = await Promise.all([
@@ -67,19 +71,20 @@ export function ScheduleModal({ visible, onClose }: ScheduleModalProps) {
     } finally {
       setLoading(false);
     }
-  }
+  }, [api]);
 
   useEffect(() => {
-    if (visible) {
-      loadData();
-    }
-  }, [visible]);
+    if (!visible) return;
+    const timer = setTimeout(() => { void loadData(); }, 0);
+    return () => clearTimeout(timer);
+  }, [visible, loadData]);
 
   // Connect to real-time socket to update automatically if admin uploads new PDF or changes schedules
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || !token) return;
 
     const socket = io(`${api}/shuttle-stream`, {
+      auth:{token},
       transports: ['websocket', 'polling'],
       reconnectionAttempts: 5,
     });
@@ -104,7 +109,7 @@ export function ScheduleModal({ visible, onClose }: ScheduleModalProps) {
     return () => {
       socket.disconnect();
     };
-  }, [api, visible]);
+  }, [api, visible, token]);
 
   async function handleOpenPdf() {
     const pdfUrl = `${api}/schedules/pdf`;
@@ -118,7 +123,7 @@ export function ScheduleModal({ visible, onClose }: ScheduleModalProps) {
       } else {
         await WebBrowser.openBrowserAsync(pdfUrl);
       }
-    } catch (err) {
+    } catch {
       try {
         await Linking.openURL(pdfUrl);
       } catch {

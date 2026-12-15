@@ -1,9 +1,7 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import { useAuthSession } from "@/store/auth-session";
 import { Image } from "expo-image";
-import * as Location from "expo-location";
-import { router } from "expo-router";
-import { useLocalSearchParams } from "expo-router";
-import { useEffect, useRef, useState } from "react";
+import { useSharedLocation } from "@/services/location";
+import { useEffect, useState } from "react";
 import {
   Animated,
   Pressable,
@@ -18,90 +16,34 @@ import { ScheduleModal } from "@/components/schedule-modal";
 import { ThemedText } from "@/components/themed-text";
 import { ThemedView } from "@/components/themed-view";
 import { MaxContentWidth, Spacing } from "@/constants/theme";
+import { API_URL } from "@/services/api";
 
 export default function StudentDashboard() {
-  const { studentId } = useLocalSearchParams<{ studentId: string }>();
-  const [routes, setRoutes] = useState<Array<{ id: string; name: string }>>([]);
+  const { session, signOut, invalidate } = useAuthSession();
+  const studentId = session?.user.id;
+  const token = session?.token;
+  const [routes, setRoutes] = useState<{ id: string; name: string }[]>([]);
   const [locationMessage, setLocationMessage] = useState("Location sharing is off");
-  const [token, setToken] = useState<string | null>(null);
   const [scheduleModalVisible, setScheduleModalVisible] = useState(false);
 
-  useEffect(() => {
-    AsyncStorage.getItem("uiu_shuttle_token").then((savedToken) => {
-      setToken(savedToken);
-    });
-  }, []);
+
+  const {position,error:locationError}=useSharedLocation(token?studentId:undefined);
+  useEffect(()=>{
+    if(locationError)return;
+    if(!position||!token||!studentId)return;
+    let active=true;
+    const controller=new AbortController();
+    const {latitude,longitude,accuracy}=position.coords;
+    fetch(`${API_URL}/students/location`,{
+      method:'POST',signal:controller.signal,headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},
+      body:JSON.stringify({studentId,latitude,longitude,...(accuracy!==null&&accuracy>=0?{accuracyMeters:accuracy}:{})}),
+    }).then(response=>{if(active&&response.status===401){invalidate();return;}if(active)setLocationMessage(response.ok?'Your location is shared live':response.status===401?'Session expired; sign in again':'Unable to share location');})
+      .catch(()=>{if(active)setLocationMessage('Unable to connect to location service');});
+    return ()=>{active=false;controller.abort();};
+  },[position,locationError,token,studentId,invalidate]);
 
   useEffect(() => {
-    if (!studentId) {
-      return;
-    }
-
-    let subscriber: Location.LocationSubscription | null = null;
-    let isActive = true;
-
-    async function setupLocation() {
-      try {
-        setLocationMessage("Requesting location permission...");
-        const { status } = await Location.requestForegroundPermissionsAsync();
-        if (status !== "granted") {
-          if (isActive) setLocationMessage("Location permission was denied");
-          return;
-        }
-
-        if (isActive) setLocationMessage("Your location is shared live");
-
-        subscriber = await Location.watchPositionAsync(
-          {
-            accuracy: Location.Accuracy.High,
-            timeInterval: 5000,
-            distanceInterval: 10,
-          },
-          (loc) => {
-            if (!isActive) return;
-            const api = process.env.EXPO_PUBLIC_BACKEND_URL ?? "http://localhost:3001";
-            fetch(`${api}/students/location`, {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                ...(token ? { Authorization: `Bearer ${token}` } : {}),
-              },
-              body: JSON.stringify({
-                studentId,
-                latitude: loc.coords.latitude,
-                longitude: loc.coords.longitude,
-                ...(Number.isFinite(loc.coords.accuracy) && loc.coords.accuracy !== null && loc.coords.accuracy >= 0
-                  ? { accuracyMeters: loc.coords.accuracy }
-                  : {}),
-              }),
-            })
-              .then((response) => {
-                if (isActive) {
-                  setLocationMessage(response.ok ? "Your location is shared live" : "Unable to share your location");
-                }
-              })
-              .catch(() => {
-                if (isActive) setLocationMessage("Unable to connect to location service");
-              });
-          },
-        );
-      } catch {
-        if (isActive) setLocationMessage("Unable to connect to location service");
-      }
-    }
-
-    setupLocation();
-
-    return () => {
-      isActive = false;
-      if (subscriber) {
-        subscriber.remove();
-      }
-    };
-  }, [studentId, token]);
-
-  useEffect(() => {
-    fetch(`${process.env.EXPO_PUBLIC_BACKEND_URL ?? "http://localhost:3001"}/routes`)
+    fetch(`${API_URL}/routes`)
       .then((response) => response.json())
       .then((items: { id: string; name: string }[]) => setRoutes(items))
       .catch(() => setRoutes([]));
@@ -127,8 +69,8 @@ export default function StudentDashboard() {
             </View>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Return to home"
-              onPress={() => router.replace("/")}
+              accessibilityLabel="Log out"
+              onPress={() => { void signOut().catch(() => setLocationMessage("Unable to log out. Please try again.")); }}
               style={({ pressed }) => [
                 styles.homeButton,
                 pressed && styles.pressed,
@@ -145,12 +87,12 @@ export default function StudentDashboard() {
             <View style={styles.statusCopy}>
               <ThemedText style={styles.cardLabel}>SHUTTLE NETWORK</ThemedText>
               <ThemedText style={styles.cardTitle}>
-                All services are online
+                Shuttle tracking
               </ThemedText>
               <ThemedText style={styles.cardDescription}>
                 Track your next UIU shuttle and plan your trip with confidence.
               </ThemedText>
-              <ThemedText style={styles.locationStatus}>{locationMessage}</ThemedText>
+              <ThemedText style={styles.locationStatus}>{locationError??locationMessage}</ThemedText>
             </View>
           </View>
 
@@ -170,7 +112,7 @@ export default function StudentDashboard() {
             <View style={styles.scheduleBannerCopy}>
               <View style={styles.scheduleBannerBadgeRow}>
                 <ThemedText style={styles.scheduleBannerBadge}>OFFICIAL TIMETABLE</ThemedText>
-                <ThemedText style={styles.scheduleBannerLiveBadge}>PDF Available</ThemedText>
+                <ThemedText style={styles.scheduleBannerLiveBadge}>View timetable</ThemedText>
               </View>
               <ThemedText style={styles.scheduleBannerTitle}>
                 Time Schedule of Shuttle Services
@@ -227,15 +169,11 @@ export default function StudentDashboard() {
   );
 }
 
-function RouteSelector({ routes }: { routes: Array<{ id: string; name: string }> }) {
+function RouteSelector({ routes }: { routes: { id: string; name: string }[] }) {
   const [selectedRouteId, setSelectedRouteId] = useState("");
   const [routeMenuOpen, setRouteMenuOpen] = useState(false);
-  const animation = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    if (!selectedRouteId && routes.length) setSelectedRouteId(routes[0].id);
-  }, [routes, selectedRouteId]);
-
-  const selectedRoute = routes.find((route) => route.id === selectedRouteId);
+  const [animation] = useState(() => new Animated.Value(0));
+  const selectedRoute = routes.find((route) => route.id === selectedRouteId) ?? routes[0];
 
   useEffect(() => {
     Animated.parallel([
@@ -335,7 +273,7 @@ function RouteSelector({ routes }: { routes: Array<{ id: string; name: string }>
           ))}
         </Animated.View>
       </View>
-      <LiveShuttleMap routeId={selectedRouteId} />
+      <LiveShuttleMap routeId={selectedRoute?.id ?? ""} />
     </View>
   );
 }

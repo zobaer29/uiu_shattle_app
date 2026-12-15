@@ -1,67 +1,38 @@
+import { useAuthSession } from '@/store/auth-session';
+import { useLiveTrips } from '@/services/live-trips';
+import { gpsState } from '@/services/operations';
+import { useSharedLocation } from '@/services/location';
 import React, { useEffect, useRef, useState, useMemo } from 'react';
-import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
-import * as Location from 'expo-location';
+
 
 import { ThemedText } from '@/components/themed-text';
 
 const uiuLocation = { latitude: 23.7979, longitude: 90.4497 };
-const api = process.env.EXPO_PUBLIC_BACKEND_URL ?? 'https://uiu-shuttle-backend.onrender.com';
+
 
 const NativeWebView = WebView as unknown as React.ComponentType<any>;
 
 export function LiveShuttleMap({ routeId }: { routeId: string }) {
+  const { session } = useAuthSession();
+  const token=session?.token;
   const webViewRef = useRef<any>(null);
   const [loading, setLoading] = useState(true);
-  const [userCoords, setUserCoords] = useState<{ latitude: number; longitude: number } | null>(null);
 
-  useEffect(() => {
-    let subscriber: Location.LocationSubscription | null = null;
-    let isActive = true;
 
-    async function initUserLocation() {
-      try {
-        const { status } = await Location.requestForegroundPermissionsAsync();
-        if (status !== 'granted') return;
-
-        // Get initial quick position
-        Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced })
-          .then((loc) => {
-            if (!isActive) return;
-            const coords = { latitude: loc.coords.latitude, longitude: loc.coords.longitude };
-            setUserCoords(coords);
-            injectUserLocation(coords.latitude, coords.longitude);
-          })
-          .catch(() => undefined);
-
-        // Watch live position updates
-        subscriber = await Location.watchPositionAsync(
-          {
-            accuracy: Location.Accuracy.High,
-            timeInterval: 4000,
-            distanceInterval: 5,
-          },
-          (loc) => {
-            if (!isActive) return;
-            const coords = { latitude: loc.coords.latitude, longitude: loc.coords.longitude };
-            setUserCoords(coords);
-            injectUserLocation(coords.latitude, coords.longitude);
-          },
-        );
-      } catch {
-        // Location not available
-      }
-    }
-
-    initUserLocation();
-
-    return () => {
-      isActive = false;
-      if (subscriber) {
-        subscriber.remove();
-      }
-    };
-  }, []);
+  const {position,error:locationError,retry:retryGps}=useSharedLocation(token?session?.user.id:undefined);
+  const {trips,connected,error,now}=useLiveTrips(routeId);
+  const userCoords=position?.coords;
+  const visible=useMemo(()=>trips.filter(trip=>gpsState(trip,true,now)==='live'),[trips,now]);
+  const status=!connected?'Disconnected':error?'Snapshot unavailable':visible.length?'Live':trips.length?'GPS stale or unavailable':'No active GPS';
+  useEffect(()=>{
+    if(!position)return;
+    injectUserLocation(position.coords.latitude,position.coords.longitude);
+  },[position]);
+  useEffect(()=>{
+    webViewRef.current?.injectJavaScript(`window.applyTrips?.(${JSON.stringify(visible).replace(/</g,'\\u003c')});true;`);
+  },[visible,loading]);
 
   function injectUserLocation(lat: number, lng: number) {
     if (webViewRef.current) {
@@ -79,7 +50,7 @@ export function LiveShuttleMap({ routeId }: { routeId: string }) {
     if (webViewRef.current && routeId) {
       webViewRef.current.injectJavaScript(`
         if (typeof window.setSelectedRoute === 'function') {
-          window.setSelectedRoute('${routeId}');
+          window.setSelectedRoute(${JSON.stringify(routeId)});
         }
         true;
       `);
@@ -87,6 +58,7 @@ export function LiveShuttleMap({ routeId }: { routeId: string }) {
   }, [routeId]);
 
   function handleCenterOnUser() {
+    if(!userCoords){retryGps();return;}
     if (userCoords && webViewRef.current) {
       webViewRef.current.injectJavaScript(`
         if (typeof window.focusUser === 'function') {
@@ -118,7 +90,6 @@ export function LiveShuttleMap({ routeId }: { routeId: string }) {
   <title>UIU Shuttle Live Map</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     html, body, #map { width: 100%; height: 100%; background: #0D0E12; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
@@ -146,8 +117,7 @@ export function LiveShuttleMap({ routeId }: { routeId: string }) {
   <script>
     const uiuLat = ${uiuLocation.latitude};
     const uiuLng = ${uiuLocation.longitude};
-    const apiUrl = '${api}';
-    let currentRouteId = '${routeId}';
+    let currentRouteId = ${JSON.stringify(routeId).replace(/</g, "\\u003c")};
 
     const map = L.map('map', {
       center: [uiuLat, uiuLng],
@@ -202,7 +172,7 @@ export function LiveShuttleMap({ routeId }: { routeId: string }) {
     };
 
     window.focusUser = function() {
-      if (userLat && userLng) {
+      if (userLat !== null && userLng !== null) {
         map.setView([userLat, userLng], 16, { animate: true });
       }
     };
@@ -222,7 +192,7 @@ export function LiveShuttleMap({ routeId }: { routeId: string }) {
     const driverIcon = L.divIcon({
       className: 'driver-marker',
       html: '<div style="position:relative;display:flex;flex-direction:column;align-items:center;">' +
-            '<div style="background:#059669;color:#FFFFFF;font-weight:800;font-size:10px;padding:2px 7px;border-radius:10px;box-shadow:0 2px 6px rgba(0,0,0,0.5);white-space:nowrap;margin-bottom:4px;border:1.5px solid #FFFFFF;">🚌 Shuttle (Live)</div>' +
+            '<div style="background:#059669;color:#FFFFFF;font-weight:800;font-size:10px;padding:2px 7px;border-radius:10px;box-shadow:0 2px 6px rgba(0,0,0,0.5);white-space:nowrap;margin-bottom:4px;border:1.5px solid #FFFFFF;">🚌 Shuttle</div>' +
             '<div style="position:relative;width:26px;height:26px;display:flex;align-items:center;justify-content:center;">' +
             '<div class="pulse-ring-green"></div>' +
             '<div style="width:22px;height:22px;border-radius:50%;background:#10B981;border:3px solid #FFFFFF;box-shadow:0 0 10px rgba(16,185,129,0.8);z-index:8;display:flex;align-items:center;justify-content:center;font-size:11px;">🚌</div>' +
@@ -232,7 +202,7 @@ export function LiveShuttleMap({ routeId }: { routeId: string }) {
     });
 
     function updateShuttleMarker(tripId, lat, lng, routeName) {
-      if (!lat || !lng) return;
+      if (lat === null || lng === null) return;
       const numLat = Number(lat);
       const numLng = Number(lng);
       if (isNaN(numLat) || isNaN(numLng)) return;
@@ -242,7 +212,9 @@ export function LiveShuttleMap({ routeId }: { routeId: string }) {
         marker.setLatLng([numLat, numLng]);
       } else {
         const marker = L.marker([numLat, numLng], { icon: driverIcon, zIndexOffset: 900 }).addTo(map);
-        marker.bindPopup('<b>UIU Shuttle Bus</b><br>' + (routeName || 'Active Route'));
+        const popup = document.createElement('div');
+        popup.textContent = 'UIU Shuttle Bus · ' + (routeName || 'Active Route');
+        marker.bindPopup(popup);
         shuttleMarkers.set(tripId, marker);
       }
     }
@@ -254,56 +226,30 @@ export function LiveShuttleMap({ routeId }: { routeId: string }) {
       }
     }
 
-    function refreshTrips() {
-      fetch(apiUrl + '/trips/active')
-        .then(r => r.json())
-        .then(trips => {
-          if (!Array.isArray(trips)) return;
-          const activeIds = new Set();
-          trips.forEach(t => {
-            const matchesRoute = !currentRouteId || t.route_id === currentRouteId;
-            if (matchesRoute && t.latitude && t.longitude) {
-              activeIds.add(t.id);
-              updateShuttleMarker(t.id, t.latitude, t.longitude, t.route_name);
-            }
-          });
-
-          // Remove completed / other route trips
-          for (const [id] of shuttleMarkers) {
-            if (!activeIds.has(id)) {
-              removeShuttleMarker(id);
-            }
-          }
-        })
-        .catch(() => undefined);
-    }
-
-    refreshTrips();
-
-    // Real-time Socket.IO connection
-    try {
-      const socket = io(apiUrl + '/shuttle-stream', {
-        transports: ['websocket', 'polling'],
-        reconnectionAttempts: 10
-      });
-
-      socket.on('shuttle:locationUpdate', data => {
-        if (!data || !data.tripId) return;
-        const matchesRoute = !currentRouteId || data.routeId === currentRouteId;
-        if (matchesRoute) {
-          updateShuttleMarker(data.tripId, data.latitude, data.longitude, 'Live Route');
+    window.applyTrips = function(trips) {
+      if (!Array.isArray(trips)) return;
+      const activeIds=new Set();
+      trips.forEach(t=>{
+        if((!currentRouteId||t.route_id===currentRouteId)&&t.latitude!==null&&t.longitude!==null){
+          activeIds.add(t.id);updateShuttleMarker(t.id,t.latitude,t.longitude,(t.route_name||'Shuttle')+' · '+(t.direction==='return'?'Inbound / return':t.direction||'Direction pending'));
         }
       });
+      for(const [id] of shuttleMarkers)if(!activeIds.has(id))removeShuttleMarker(id);
+    };
+    window.applyLocation = function(data) {
+      if(data&&data.tripId&&(!currentRouteId||data.routeId===currentRouteId))
+        updateShuttleMarker(data.tripId,data.latitude,data.longitude,'Live Route');
+    };
+    function refreshTrips() {
+      if(window.ReactNativeWebView)window.ReactNativeWebView.postMessage('refreshTrips');
+    }
+    refreshTrips();
 
-      socket.on('shuttle:statusUpdate', () => {
-        refreshTrips();
-      });
-    } catch(e) {}
   </script>
 </body>
 </html>
 `,
-    [],
+    [routeId],
   );
 
   return (
@@ -312,11 +258,11 @@ export function LiveShuttleMap({ routeId }: { routeId: string }) {
       <View style={styles.mapHeader}>
         <View>
           <ThemedText style={styles.title}>Live shuttle location</ThemedText>
-          <ThemedText style={styles.description}>Driver locations update live while trips are active.</ThemedText>
+          <ThemedText style={styles.description}>{locationError??error??'Positions older than 30 seconds are hidden.'}</ThemedText>
         </View>
         <View style={styles.liveBadge}>
           <View style={styles.liveDot} />
-          <ThemedText style={styles.liveText}>LIVE</ThemedText>
+          <ThemedText style={styles.liveText}>{status}</ThemedText>
         </View>
       </View>
 
@@ -327,7 +273,9 @@ export function LiveShuttleMap({ routeId }: { routeId: string }) {
           originWhitelist={['*']}
           source={{ html: htmlContent }}
           style={styles.webView}
+          onMessage={(event: {nativeEvent:{data:string}})=>{/* Snapshot synchronization is owned by useLiveTrips. */}}
           onLoadEnd={() => {
+
             setLoading(false);
             if (userCoords) {
               injectUserLocation(userCoords.latitude, userCoords.longitude);

@@ -1,215 +1,86 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import * as Location from 'expo-location';
-import { router } from 'expo-router';
-import { useLocalSearchParams } from 'expo-router';
-import { useEffect, useState } from 'react';
-import { useDispatch, useSelector } from 'react-redux';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { useAuthSession } from '@/store/auth-session';
+import { useSharedLocation } from '@/services/location';
+import { recoverTrip } from '@/services/operations';
+import { useCallback,useEffect,useState,useRef } from 'react';
+import { useDispatch } from 'react-redux';
+import { AppState,Pressable,ScrollView,StyleSheet,View,TextInput } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
-import type { RootState } from '@/store';
-import { clearTrip, setTrip } from '@/store/trip-session';
-
-export default function DriverDashboard() {
-  const { driverId } = useLocalSearchParams<{ driverId: string }>();
-  const dispatch = useDispatch();
-  const tripId = useSelector((state: RootState) => state.tripSession.tripId);
-  const hydrated = useSelector((state: RootState) => state.tripSession.hydrated);
-  const [routeId, setRouteId] = useState('');
-  const [busId, setBusId] = useState('');
-  const [routeName, setRouteName] = useState('Loading route...');
-  const [loading, setLoading] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
-  const [message, setMessage] = useState('');
-  const [token, setToken] = useState<string | null>(null);
-  const api = process.env.EXPO_PUBLIC_BACKEND_URL ?? 'http://localhost:3001';
-
-  useEffect(() => {
-    AsyncStorage.getItem('uiu_shuttle_token').then((savedToken) => {
-      setToken(savedToken);
-    });
-  }, []);
-
-  useEffect(() => {
-    Promise.all([fetch(`${api}/routes`).then((response) => response.json()), fetch(`${api}/buses`).then((response) => response.json())])
-      .then(([routes, buses]) => {
-        setRouteId(routes[0]?.id ?? '');
-        setRouteName(routes[0]?.name ?? 'No route assigned');
-        setBusId(buses[0]?.id ?? '');
-      })
-      .catch(() => {
-        setRouteName('Unable to load route');
-        setMessage('Make sure the backend and database are running.');
-      })
-      .finally(() => setLoading(false));
-  }, [api]);
-
-  useEffect(() => {
-    if (!driverId || !hydrated) return;
-    fetch(`${api}/trips/active`)
-      .then((response) => response.json())
-      .then((trips: { id: string; driver_id: string }[]) => {
-        const activeTrip = trips.find((trip) => trip.driver_id === driverId);
-        if (activeTrip) dispatch(setTrip(activeTrip.id));
-        else dispatch(clearTrip());
-      })
-      .catch(() => undefined);
-  }, [api, dispatch, driverId, hydrated]);
-
-  useEffect(() => {
-    if (!tripId) return;
-
-    let subscriber: Location.LocationSubscription | null = null;
-    let isActive = true;
-
-    async function startDriverTracking() {
-      try {
-        const { status } = await Location.requestForegroundPermissionsAsync();
-        if (status !== 'granted') {
-          if (isActive) setMessage('Trip started, but location permission was denied.');
-          return;
-        }
-
-        subscriber = await Location.watchPositionAsync(
-          {
-            accuracy: Location.Accuracy.High,
-            timeInterval: 4000,
-            distanceInterval: 5,
-          },
-          (loc) => {
-            if (!isActive) return;
-            const payload = {
-              latitude: loc.coords.latitude,
-              longitude: loc.coords.longitude,
-              ...(Number.isFinite(loc.coords.accuracy) && loc.coords.accuracy !== null && loc.coords.accuracy >= 0
-                ? { accuracyMeters: loc.coords.accuracy }
-                : {}),
-            };
-            fetch(`${api}/trips/${tripId}/location`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                ...(token ? { Authorization: `Bearer ${token}` } : {}),
-              },
-              body: JSON.stringify(payload),
-            })
-              .then(async (response) => {
-                if (!response.ok && isActive) {
-                  const result = await response.json().catch(() => null);
-                  setMessage(result?.message?.join?.(', ') ?? 'Unable to send location update.');
-                }
-              })
-              .catch(() => {
-                if (isActive) setMessage('Unable to connect to the location service.');
-              });
-          },
-        );
-      } catch {
-        if (isActive) setMessage('Unable to start GPS tracking on device.');
-      }
-    }
-
-    startDriverTracking();
-
-    return () => {
-      isActive = false;
-      if (subscriber) {
-        subscriber.remove();
-      }
-    };
-  }, [api, token, tripId]);
-
-  async function toggleTrip() {
-    if (submitting) return;
-    setMessage('');
-    setSubmitting(true);
-    try {
-      if (tripId) {
-        const response = await fetch(`${api}/trips/${tripId}/end`, {
-          method: 'PUT',
-          headers: {
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-        });
-        if (!response.ok) throw new Error('Unable to end trip');
-        dispatch(clearTrip());
-        setMessage('Trip ended successfully.');
-        return;
-      }
-
-      const response = await fetch(`${api}/trips`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({ routeId, busId, driverId, direction: 'outbound' }),
-      });
-      if (!response.ok) throw new Error('Unable to start trip');
-      dispatch(setTrip((await response.json()).id));
-      setMessage('Trip started. Your route is now active.');
-    } catch (tripError) {
-      setMessage(tripError instanceof Error ? tripError.message : 'Trip request failed');
-    } finally {
-      setSubmitting(false);
-    }
-
-  }
-
-  async function cancelTrip() {
-    if (!tripId || submitting) return;
-    setSubmitting(true);
-    setMessage('');
-    try {
-      const response = await fetch(`${api}/trips/${tripId}/cancel`, {
-        method: 'PUT',
-        headers: {
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-      });
-      if (!response.ok) throw new Error('Unable to cancel trip');
-      dispatch(clearTrip());
-      setMessage('Trip canceled.');
-    } catch (tripError) {
-      setMessage(tripError instanceof Error ? tripError.message : 'Trip cancellation failed');
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  return (
-    <ThemedView style={styles.container}>
-      <ScrollView contentContainerStyle={styles.content}>
-        <SafeAreaView>
-          <View style={styles.header}>
-            <View>
-              <ThemedText style={styles.eyebrow}>DRIVER DASHBOARD</ThemedText>
-              <ThemedText type="subtitle">Today&apos;s service</ThemedText>
-            </View>
-            <Pressable onPress={() => router.replace('/login')}>
-              <ThemedText style={styles.logout}>Logout</ThemedText>
-            </Pressable>
-          </View>
-          <View style={styles.card}>
-            <ThemedText style={styles.label}>ASSIGNED ROUTE</ThemedText>
-            <ThemedText type="subtitle">{routeName}</ThemedText>
-            <ThemedText style={styles.muted}>{tripId ? 'Trip is active' : 'Ready to start a trip'}</ThemedText>
-            <Pressable style={[styles.button, (loading || submitting || !hydrated) && styles.disabledButton]} onPress={toggleTrip} disabled={loading || submitting || !hydrated || !routeId || !busId || !driverId}>
-              <ThemedText style={styles.buttonText}>{loading ? 'Loading...' : submitting ? 'Saving...' : tripId ? 'End trip' : 'Start trip'}</ThemedText>
-            </Pressable>
-            {tripId ? <Pressable style={styles.cancelButton} onPress={cancelTrip} disabled={submitting}><ThemedText style={styles.cancelText}>Cancel trip</ThemedText></Pressable> : null}
-            {message ? <ThemedText style={styles.message}>{message}</ThemedText> : null}
-          </View>
-          <View style={styles.card}>
-            <ThemedText style={styles.label}>OCCUPANCY</ThemedText>
-            <ThemedText style={styles.occupancy}>0 / 40</ThemedText>
-            <ThemedText style={styles.muted}>Update passenger count during your trip.</ThemedText>
-          </View>
-        </SafeAreaView>
-      </ScrollView>
-    </ThemedView>
-  );
+import { clearTrip,setTrip } from '@/store/trip-session';
+import { API_URL } from '@/services/api';
+type Assignment={id:string;route_id:string;bus_id:string;route_name:string;registration_number:string;direction:'outbound'|'return';capacity:number};
+type Trip={id:string;driver_id:string;route_name:string;direction:string;capacity:number;passenger_count:number|null;occupancy_version:number};
+export default function DriverDashboard(){
+ const {session,signOut,invalidate}=useAuthSession(),dispatch=useDispatch();
+ const token=session?.token,driverId=session?.user.id;
+ const api=API_URL;
+ const [assignments,setAssignments]=useState<Assignment[]>([]),[selected,setSelected]=useState('');
+ const [trip,setCurrent]=useState<Trip|null>(null),[verified,setVerified]=useState(false);
+ const [message,setMessage]=useState('Checking server trip state…'),[submitting,setSubmitting]=useState(false);
+ const sequence=useRef(0),mounted=useRef(true);
+ useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
+ const [verifiedToken,setVerifiedToken]=useState<string|undefined>();
+ const authorized=verified&&verifiedToken===token;
+ const [count,setCount]=useState(''),[foreground,setForeground]=useState(AppState.currentState==='active');
+ const sync=useCallback(async(signal?:AbortSignal)=>{
+  if(!token||!driverId)return;
+  const request=++sequence.current;
+  const controller=new AbortController();
+  const abort=()=>controller.abort();signal?.addEventListener('abort',abort,{once:true});
+  if(signal?.aborted)controller.abort();
+  const timeout=setTimeout(abort,8000);
+  try{
+   const [current,available]=await Promise.all([fetch(`${api}/trips/current`,{signal:controller.signal,headers:{Authorization:`Bearer ${token}`}}),fetch(`${api}/assignments`,{signal:controller.signal,headers:{Authorization:`Bearer ${token}`}})]);
+   if(current.status===401||available.status===401)invalidate();
+   if(!current.ok||!available.ok)throw new Error(current.status===401?'Session expired; sign in again':'Unable to verify trip; tracking paused. Retry.');
+   const value=(await current.json()).trip,items=await available.json();
+   recoverTrip(value,driverId);
+   if(signal?.aborted||!mounted.current||request!==sequence.current)return;
+   setCurrent(value);setAssignments(items);setVerifiedToken(token);setVerified(true);
+   if(value)dispatch(setTrip(value.id));else dispatch(clearTrip());
+   return true;
+  }catch(error){if(signal?.aborted||!mounted.current||request!==sequence.current)return;setVerified(false);setCurrent(null);dispatch(clearTrip());setMessage(controller.signal.aborted?'Recovery timed out; tracking paused. Retry.':error instanceof Error?error.message:'Recovery failed');}
+  finally{clearTimeout(timeout);signal?.removeEventListener('abort',abort);}
+ },[api,token,driverId,dispatch,invalidate]);
+ useEffect(()=>{
+  const controller=new AbortController();let pending=false;
+  const load=()=>{if(pending)return;pending=true;void sync(controller.signal).finally(()=>{pending=false;});};
+  load();const timer=setInterval(load,10000);
+  const listener=AppState.addEventListener('change',state=>{setForeground(state==='active');if(state==='active'){setVerified(false);load();}});
+  return ()=>{controller.abort();clearInterval(timer);listener.remove();};
+ },[sync]);
+ const {position,error,retry:retryGps}=useSharedLocation(authorized&&foreground&&trip&&token?driverId:undefined,true);
+ const trackedTripId=trip?.id;
+ useEffect(()=>{
+  if(!position||!trackedTripId||!authorized||!token)return;
+  const controller=new AbortController();let active=true;
+  const {latitude,longitude,accuracy}=position.coords;
+  fetch(`${api}/trips/${trackedTripId}/location`,{method:'POST',signal:controller.signal,headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},body:JSON.stringify({latitude,longitude,...(accuracy!==null&&accuracy>=0?{accuracyMeters:accuracy}:{})})})
+   .then(response=>{if(!active)return;if(!response.ok){setMessage('Location rejected; checking server state');if(response.status===401||response.status===403){setVerified(false);void sync();}}else setMessage('GPS update delivered');})
+   .catch(()=>{if(active)setMessage('Network unavailable; GPS update was not delivered');});
+  return ()=>{active=false;controller.abort();};
+ },[position,trackedTripId,authorized,token,api,sync]);
+ async function action(path:string,method:string,body?:object){
+  if(submitting)return;setSubmitting(true);
+  try{const response=await fetch(`${api}${path}`,{method,headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
+   if(!response.ok){const result=await response.json();if(response.status===409)await sync();throw new Error(typeof result.message==='string'?result.message:'Request rejected');}
+   if(!mounted.current)return;if(await sync())setMessage('Saved');
+  }catch(error){setMessage(error instanceof Error?error.message:'Request failed');}finally{setSubmitting(false);}
+ }
+ const assignment=assignments.find(item=>item.id===selected);
+ return <ThemedView style={styles.container}><ScrollView contentContainerStyle={styles.content}><SafeAreaView>
+  <View style={styles.header}><ThemedText type="subtitle">Driver service</ThemedText><Pressable onPress={()=>void signOut().catch(()=>setMessage('Logout failed; retry'))}><ThemedText>Logout</ThemedText></Pressable></View>
+  <View style={styles.card}><ThemedText>{authorized?'Server state verified':'Tracking paused until server verification'}</ThemedText><Pressable onPress={()=>void sync()}><ThemedText>Refresh / retry recovery</ThemedText></Pressable>
+   {trip?<><ThemedText>{trip.route_name} · {trip.direction==='return'?'Inbound / return':'Outbound'}</ThemedText><Pressable disabled={submitting} onPress={()=>void action(`/trips/${trip.id}/end`,'PUT')}><ThemedText>End trip</ThemedText></Pressable><Pressable disabled={submitting} onPress={()=>void action(`/trips/${trip.id}/cancel`,'PUT')}><ThemedText>Cancel trip</ThemedText></Pressable></>:<>
+    {assignments.map(item=><Pressable key={item.id} onPress={()=>setSelected(item.id)}><ThemedText>{selected===item.id?'● ':'○ '}{item.route_name} · {item.registration_number} · {item.direction==='return'?'Inbound / return':'Outbound'}</ThemedText></Pressable>)}
+    {!assignments.length&&<ThemedText>No assignment available. Contact transport administration.</ThemedText>}
+    <Pressable disabled={!authorized||!assignment||submitting} onPress={()=>assignment&&void action('/trips','POST',{driverId,routeId:assignment.route_id,busId:assignment.bus_id,direction:assignment.direction})}><ThemedText>Start selected assignment</ThemedText></Pressable>
+   </>}
+   <ThemedText style={styles.message}>{error??message}</ThemedText>{error&&<Pressable onPress={retryGps}><ThemedText>Retry GPS permission / service</ThemedText></Pressable>}
+  </View>
+  {trip&&<View style={styles.card}><ThemedText>PASSENGER COUNT</ThemedText><ThemedText style={styles.occupancy}>{trip.passenger_count??'Unknown'} / {trip.capacity}</ThemedText><TextInput accessibilityLabel="Actual passenger count" keyboardType="number-pad" value={count} onChangeText={setCount} style={{color:'white',padding:12,borderWidth:1,borderColor:'#777'}}/><Pressable disabled={submitting||!/^\d+$/.test(count)||Number(count)>trip.capacity} onPress={()=>void action(`/trips/${trip.id}/occupancy`,'POST',{passengerCount:Number(count),expectedVersion:trip.occupancy_version})}><ThemedText>Save actual count</ThemedText></Pressable><ThemedText>Absolute count entered by driver; refresh after a conflicting update.</ThemedText></View>}
+ </SafeAreaView></ScrollView></ThemedView>;
 }
 
 const styles = StyleSheet.create({

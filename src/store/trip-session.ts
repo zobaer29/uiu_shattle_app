@@ -20,11 +20,11 @@ const tripSlice = createSlice({
     },
     setTrip(state, action: PayloadAction<string>) {
       state.tripId = action.payload;
-      void AsyncStorage.setItem(storageKey, action.payload);
+      void AsyncStorage.setItem(storageKey, action.payload).catch(() => undefined);
     },
     clearTrip(state) {
       state.tripId = null;
-      void AsyncStorage.removeItem(storageKey);
+      void AsyncStorage.removeItem(storageKey).catch(() => undefined);
     },
   },
 });
